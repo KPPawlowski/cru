@@ -38,8 +38,9 @@ lub ``inneStronyUmowy`` (kontrahent), np. ``with_jsfp_regon(...)`` /
 from __future__ import annotations
 
 import datetime as _dt
+import math
 from decimal import Decimal, InvalidOperation
-from typing import Any, Dict, Union
+from typing import Any, Dict, Optional, Union
 
 DateLike = Union[str, _dt.date, _dt.datetime]
 NumberLike = Union[int, float, Decimal, str]
@@ -68,17 +69,37 @@ DOSTEPNE_POLA = (
 )
 
 
-def _normalize_date(value: DateLike) -> str:
+def _normalize_text(value: Any) -> Optional[str]:
+    """Normalizuje pole tekstowe; ``None`` i pusty tekst są pomijane."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _normalize_id(value: Any) -> Optional[str]:
+    """Normalizuje identyfikator (NIP/REGON): usuwa spacje i myślniki; ``None`` jest pomijane."""
+    if value is None:
+        return None
+    text = str(value).strip().replace("-", "").replace(" ", "")
+    return text or None
+
+
+def _normalize_date(value: Optional[DateLike]) -> Optional[str]:
     """Normalizuje datę do formatu ISO ``YYYY-MM-DD`` akceptowanego przez API.
 
     Akceptuje ``datetime.date``, ``datetime.datetime`` oraz stringi
-    w formacie ``YYYY-MM-DD`` lub ``DD.MM.YYYY``.
+    w formacie ``YYYY-MM-DD`` lub ``DD.MM.YYYY``. ``None`` jest pomijane.
     """
+    if value is None:
+        return None
     if isinstance(value, _dt.datetime):
         return value.date().isoformat()
     if isinstance(value, _dt.date):
         return value.isoformat()
     text = str(value).strip()
+    if not text:
+        return None
     for fmt in ("%Y-%m-%d", "%d.%m.%Y"):
         try:
             return _dt.datetime.strptime(text, fmt).date().isoformat()
@@ -90,16 +111,25 @@ def _normalize_date(value: DateLike) -> str:
     )
 
 
-def _normalize_number(value: NumberLike) -> Union[int, float]:
-    """Normalizuje kwotę do liczby (int/float) wysyłanej jako JSON number."""
+def _normalize_number(value: Optional[NumberLike]) -> Optional[Union[int, float]]:
+    """Normalizuje kwotę do skończonej liczby (int/float) wysyłanej jako JSON number."""
+    if value is None:
+        return None
     if isinstance(value, bool):
         raise ValueError("Kwota musi być liczbą, nie wartością logiczną.")
-    if isinstance(value, (int, float)):
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError(f"Kwota musi być liczbą skończoną, otrzymano: {value!r}")
         return value
     try:
-        dec = Decimal(str(value).replace(" ", "").replace(",", "."))
+        cleaned = str(value).replace("\xa0", "").replace(" ", "").replace(",", ".")
+        dec = Decimal(cleaned)
     except (InvalidOperation, ValueError) as exc:
         raise ValueError(f"Nie rozpoznano kwoty: {value!r}") from exc
+    if not dec.is_finite():
+        raise ValueError(f"Kwota musi być liczbą skończoną, otrzymano: {value!r}")
     return int(dec) if dec == dec.to_integral_value() else float(dec)
 
 
@@ -143,6 +173,12 @@ class CRUSearch:
                 raise ValueError(f"Brak nazwy pola po kropce w {pole!r}.")
         else:
             section, field = self.DEFAULT_SECTION, pole
+        if isinstance(wartosc, _dt.datetime):
+            wartosc = wartosc.date().isoformat()
+        elif isinstance(wartosc, _dt.date):
+            wartosc = wartosc.isoformat()
+        elif isinstance(wartosc, Decimal):
+            wartosc = _normalize_number(wartosc)
         self._sections.setdefault(section, {})[field] = wartosc
         return self
 
@@ -170,126 +206,130 @@ class CRUSearch:
 
     # -- menuGlowne: pola identyfikujące dowolną stronę umowy ----------------
 
-    def with_regon(self, regon: Union[str, int]) -> "CRUSearch":
+    def with_regon(self, regon: Optional[Union[str, int]]) -> "CRUSearch":
         """REGON dowolnej strony umowy (JSFP lub kontrahenta) — menuGlowne."""
-        return self.with_("regon", str(regon).strip())
+        return self.with_("regon", _normalize_id(regon))
 
-    def with_nip(self, nip: Union[str, int]) -> "CRUSearch":
+    def with_nip(self, nip: Optional[Union[str, int]]) -> "CRUSearch":
         """NIP dowolnej strony umowy (JSFP lub kontrahenta) — menuGlowne."""
-        return self.with_("nip", str(nip).strip())
+        return self.with_("nip", _normalize_id(nip))
 
-    def with_nazwa(self, nazwa: str) -> "CRUSearch":
+    def with_nazwa(self, nazwa: Optional[str]) -> "CRUSearch":
         """Nazwa dowolnej strony umowy (fragment tekstu) — menuGlowne."""
-        return self.with_("nazwa", str(nazwa).strip())
+        return self.with_("nazwa", _normalize_text(nazwa))
 
     # -- menuGlowne: treść umowy ----------------------------------------------
 
-    def with_przedmiot_umowy(self, przedmiot: str) -> "CRUSearch":
+    def with_przedmiot_umowy(self, przedmiot: Optional[str]) -> "CRUSearch":
         """Fragment tekstu przedmiotu umowy — menuGlowne."""
-        return self.with_("przedmiotUmowy", str(przedmiot).strip())
+        return self.with_("przedmiotUmowy", _normalize_text(przedmiot))
 
-    def with_status_umowy(self, status: str) -> "CRUSearch":
+    def with_status_umowy(self, status: Optional[str]) -> "CRUSearch":
         """Status umowy, np. ``"Aktywna"`` / ``"Nieaktywna"`` — menuGlowne."""
-        return self.with_("statusUmowy", str(status).strip())
+        return self.with_("statusUmowy", _normalize_text(status))
 
-    def with_wartosc_od(self, kwota: NumberLike) -> "CRUSearch":
+    def with_wartosc_od(self, kwota: Optional[NumberLike]) -> "CRUSearch":
         """Wartość przedmiotu umowy od (włącznie), PLN — menuGlowne."""
         return self.with_("wartoscOd", _normalize_number(kwota))
 
-    def with_wartosc_do(self, kwota: NumberLike) -> "CRUSearch":
+    def with_wartosc_do(self, kwota: Optional[NumberLike]) -> "CRUSearch":
         """Wartość przedmiotu umowy do (włącznie), PLN — menuGlowne."""
         return self.with_("wartoscDo", _normalize_number(kwota))
 
     # -- menuGlowne: daty ------------------------------------------------------
 
-    def with_data_zawarcia_od(self, data: DateLike) -> "CRUSearch":
+    def with_data_zawarcia_od(self, data: Optional[DateLike]) -> "CRUSearch":
         """Data zawarcia umowy od — menuGlowne."""
         return self.with_("dataZawarciaOd", _normalize_date(data))
 
-    def with_data_zawarcia_do(self, data: DateLike) -> "CRUSearch":
+    def with_data_zawarcia_do(self, data: Optional[DateLike]) -> "CRUSearch":
         """Data zawarcia umowy do — menuGlowne."""
         return self.with_("dataZawarciaDo", _normalize_date(data))
 
-    def with_data_zmiany_od(self, data: DateLike) -> "CRUSearch":
+    def with_data_zmiany_od(self, data: Optional[DateLike]) -> "CRUSearch":
         """Data zmiany wpisu od — menuGlowne."""
         return self.with_("dataZmianyOd", _normalize_date(data))
 
-    def with_data_zmiany_do(self, data: DateLike) -> "CRUSearch":
+    def with_data_zmiany_do(self, data: Optional[DateLike]) -> "CRUSearch":
         """Data zmiany wpisu do — menuGlowne."""
         return self.with_("dataZmianyDo", _normalize_date(data))
 
-    def with_data_publikacji_od(self, data: DateLike) -> "CRUSearch":
+    def with_data_publikacji_od(self, data: Optional[DateLike]) -> "CRUSearch":
         """Data publikacji wpisu od — menuGlowne."""
         return self.with_("dataPublikacjiOd", _normalize_date(data))
 
-    def with_data_publikacji_do(self, data: DateLike) -> "CRUSearch":
+    def with_data_publikacji_do(self, data: Optional[DateLike]) -> "CRUSearch":
         """Data publikacji wpisu do — menuGlowne."""
         return self.with_("dataPublikacjiDo", _normalize_date(data))
 
     # -- sekcja jsfp: TYLKO jednostka sektora finansów publicznych ------------
 
-    def with_jsfp_regon(self, regon: Union[str, int]) -> "CRUSearch":
+    def with_jsfp_regon(self, regon: Optional[Union[str, int]]) -> "CRUSearch":
         """REGON jednostki JSFP (zamawiającego) — sekcja ``jsfp``."""
-        return self.with_jsfp("regon", str(regon).strip())
+        return self.with_jsfp("regon", _normalize_id(regon))
 
-    def with_jsfp_nip(self, nip: Union[str, int]) -> "CRUSearch":
+    def with_jsfp_nip(self, nip: Optional[Union[str, int]]) -> "CRUSearch":
         """NIP jednostki JSFP (zamawiającego) — sekcja ``jsfp``."""
-        return self.with_jsfp("nip", str(nip).strip())
+        return self.with_jsfp("nip", _normalize_id(nip))
 
-    def with_jsfp_nazwa(self, nazwa: str) -> "CRUSearch":
+    def with_jsfp_nazwa(self, nazwa: Optional[str]) -> "CRUSearch":
         """Nazwa jednostki JSFP (fragment tekstu) — sekcja ``jsfp``."""
-        return self.with_jsfp("nazwa", str(nazwa).strip())
+        return self.with_jsfp("nazwa", _normalize_text(nazwa))
 
-    def with_jsfp_wojewodztwo(self, wojewodztwo: str) -> "CRUSearch":
+    def with_jsfp_wojewodztwo(self, wojewodztwo: Optional[str]) -> "CRUSearch":
         """Województwo jednostki JSFP — sekcja ``jsfp``."""
-        return self.with_jsfp("wojewodztwo", str(wojewodztwo).strip())
+        return self.with_jsfp("wojewodztwo", _normalize_text(wojewodztwo))
 
-    def with_jsfp_miejscowosc(self, miejscowosc: str) -> "CRUSearch":
+    def with_jsfp_miejscowosc(self, miejscowosc: Optional[str]) -> "CRUSearch":
         """Miejscowość jednostki JSFP — sekcja ``jsfp``."""
-        return self.with_jsfp("miejscowosc", str(miejscowosc).strip())
+        return self.with_jsfp("miejscowosc", _normalize_text(miejscowosc))
 
-    def with_jsfp_kod_pocztowy(self, kod: str) -> "CRUSearch":
+    def with_jsfp_kod_pocztowy(self, kod: Optional[str]) -> "CRUSearch":
         """Kod pocztowy jednostki JSFP — sekcja ``jsfp``."""
-        return self.with_jsfp("kodPocztowy", str(kod).strip())
+        return self.with_jsfp("kodPocztowy", _normalize_text(kod))
 
-    def with_jsfp_powiat(self, powiat: str) -> "CRUSearch":
+    def with_jsfp_powiat(self, powiat: Optional[str]) -> "CRUSearch":
         """Powiat jednostki JSFP, np. ``"Łódź"`` — sekcja ``jsfp``.
 
         Dopasowanie fragmentu tekstu, bez względu na wielkość liter.
         """
-        return self.with_jsfp("powiat", str(powiat).strip())
+        return self.with_jsfp("powiat", _normalize_text(powiat))
 
-    def with_jsfp_gmina(self, gmina: str) -> "CRUSearch":
+    def with_jsfp_gmina(self, gmina: Optional[str]) -> "CRUSearch":
         """Gmina jednostki JSFP, np. ``"Łódź-Śródmieście"`` — sekcja ``jsfp``."""
-        return self.with_jsfp("gmina", str(gmina).strip())
+        return self.with_jsfp("gmina", _normalize_text(gmina))
 
     # -- sekcja inneStronyUmowy: TYLKO kontrahent (wykonawca) ------------------
 
-    def with_wykonawca_regon(self, regon: Union[str, int]) -> "CRUSearch":
+    def with_wykonawca_regon(self, regon: Optional[Union[str, int]]) -> "CRUSearch":
         """REGON kontrahenta/wykonawcy — sekcja ``inneStronyUmowy``."""
-        return self.with_wykonawca("regon", str(regon).strip())
+        return self.with_wykonawca("regon", _normalize_id(regon))
 
-    def with_wykonawca_nip(self, nip: Union[str, int]) -> "CRUSearch":
+    def with_wykonawca_nip(self, nip: Optional[Union[str, int]]) -> "CRUSearch":
         """NIP kontrahenta/wykonawcy — sekcja ``inneStronyUmowy``."""
-        return self.with_wykonawca("nip", str(nip).strip())
+        return self.with_wykonawca("nip", _normalize_id(nip))
 
-    def with_wykonawca_nazwa(self, nazwa: str) -> "CRUSearch":
+    def with_wykonawca_nazwa(self, nazwa: Optional[str]) -> "CRUSearch":
         """Nazwa kontrahenta/wykonawcy (fragment tekstu) — ``inneStronyUmowy``."""
-        return self.with_wykonawca("nazwa", str(nazwa).strip())
+        return self.with_wykonawca("nazwa", _normalize_text(nazwa))
 
-    def with_wykonawca_rodzaj(self, rodzaj: str) -> "CRUSearch":
+    def with_wykonawca_rodzaj(self, rodzaj: Optional[str]) -> "CRUSearch":
         """Rodzaj kontrahenta, np. ``"Przedsiębiorca"``, ``"Osoba fizyczna"`` — ``inneStronyUmowy``."""
-        return self.with_wykonawca("rodzaj", str(rodzaj).strip())
+        return self.with_wykonawca("rodzaj", _normalize_text(rodzaj))
 
-    def with_wykonawca_imie_nazwisko(self, imie: str, nazwisko: str) -> "CRUSearch":
+    def with_wykonawca_imie_nazwisko(
+        self, imie: Optional[str], nazwisko: Optional[str]
+    ) -> "CRUSearch":
         """Imię i nazwisko kontrahenta (osoba fizyczna) — ``inneStronyUmowy``."""
-        return self.with_wykonawca("imie", str(imie).strip()).with_wykonawca("nazwisko", str(nazwisko).strip())
+        return self.with_wykonawca("imie", _normalize_text(imie)).with_wykonawca(
+            "nazwisko", _normalize_text(nazwisko)
+        )
 
     # -- sekcja daneUmowy -------------------------------------------------------
 
-    def with_numer_umowy(self, numer: str) -> "CRUSearch":
+    def with_numer_umowy(self, numer: Optional[str]) -> "CRUSearch":
         """Numer umowy nadany przez jednostkę — sekcja ``daneUmowy``."""
-        return self.with_dane_umowy("numerUmowy", str(numer).strip())
+        return self.with_dane_umowy("numerUmowy", _normalize_text(numer))
 
     # -- wynik -------------------------------------------------------------------
 

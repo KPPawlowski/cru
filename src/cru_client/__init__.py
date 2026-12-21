@@ -11,8 +11,7 @@ Szybki start::
         print(umowa.numer_umowy, umowa.wartosc_przedmiotu, [s.display_name for s in umowa.strony_umowy])
 """
 
-__version__ = "1.0.0"
-
+from ._version import __version__
 from .client import CRU, MAX_PAGE_SIZE
 from .contract import Contract
 from .exceptions import (

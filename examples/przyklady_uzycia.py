@@ -109,7 +109,7 @@ def przyklad_5_umowa_po_id(cru: CRU) -> None:
     print()
 
 
-def przyklad_6_obsluga_bleow(cru: CRU) -> None:
+def przyklad_6_obsluga_bledow(cru: CRU) -> None:
     """Obsługa wyjątków biblioteki."""
     print("== 6. Obsługa błędów ==")
     try:
@@ -192,7 +192,7 @@ def main() -> None:
         przyklad_3_paginacja(cru)
         przyklad_4_szczegoly_umow(cru)
         przyklad_5_umowa_po_id(cru)
-        przyklad_6_obsluga_bleow(cru)
+        przyklad_6_obsluga_bledow(cru)
         przyklad_7_jednostka_vs_kontrahent(cru)
         przyklad_8_eksport(cru)
 

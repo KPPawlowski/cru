@@ -193,14 +193,14 @@ from cru_client import CRUError, CRURateLimitError, CRUNotFoundError, CRUConnect
 
 try:
     umowy = cru.search(kryteria)
-except CRURateLimitError as e:     # limit żądań NIE został jeszcze wyczerpany (są automatyczne ponowienia)
+except CRURateLimitError as e:     # limit żądań przekroczony mimo automatycznych ponowień
     ...                            # e.status_code, e.message
 except CRUNotFoundError as e:      # 404
 except CRUConnectionError as e:    # problem z siecią (CRUTimeout to podklasa)
 except CRUError as e:               # pozostałe błędy (CRUHTTPError, CRUServerError)
 ```
 
-Klient automatycznie ponawia żądania przy: limicie żądań (HTTP 429 lub komunikat „Przekroczono limit żądań” w ciele odpowiedzi — z poszanowaniem nagłówka `Retry-After`), błędach 5xx, timeoutach i błędach połączenia. Opóźnienie rośnie wykładniczo (`backoff_factor * 2**próba`). Po wyczerpaniu `max_retries` rzucany jest odpowiedni wyjątek.
+Klient automatycznie ponawia żądania przy: limicie żądań (HTTP 429 lub komunikat „Przekroczono limit żądań” w ciele odpowiedzi — z poszanowaniem nagłówka `Retry-After`), błędach 5xx, timeoutach i błędach połączenia. Opóźnienie rośnie wykładniczo (`backoff_factor * 2**próba` + jitter). Po wyczerpaniu `max_retries` rzucany jest odpowiedni wyjątek.
 
 ## 7. Zgodność z warunkami użytkowania
 
@@ -208,4 +208,4 @@ Patrz [docs/zgodnosc-z-warunkami.md](docs/zgodnosc-z-warunkami.md): biblioteka w
 
 ## 8. Więcej przykładów
 
-[examples/przyklady_uzycia.py](../examples/przyklady_uzycia.py) — 7 uruchomionych scenariuszy (także eksport do JSON/CSV i obsługa wyjątków); [examples/przyklad.py](../examples/przyklad.py) — pojedynczy, zwarty przykład.
+[examples/przyklady_uzycia.py](../examples/przyklady_uzycia.py) — 8 uruchomionych scenariuszy (także eksport do JSON/CSV i obsługa wyjątków); [examples/przyklad.py](../examples/przyklad.py) — pojedynczy, zwarty przykład.

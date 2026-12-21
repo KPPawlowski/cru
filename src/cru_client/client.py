@@ -20,13 +20,16 @@ opóźnieniem przy limicie żądań (rate limiting).
 
 from __future__ import annotations
 
+import random
 import threading
 import time
-from typing import Any, Dict, Iterator, List, Optional, Union
+import urllib.parse
+import warnings
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 import requests
 
-from . import __version__
+from ._version import __version__
 from .contract import Contract
 from .exceptions import (
     CRUConnectionError,
@@ -42,8 +45,23 @@ from .search import CRUSearch
 #: Maksymalna liczba rekordów na stronę narzucana przez serwis.
 MAX_PAGE_SIZE = 50
 
+#: Maksymalny offset obsługiwany przez wyszukiwarkę serwisu (powyżej zwraca pustą stronę).
+MAX_SEARCH_OFFSET = 10_000
+
 #: Tekst komunikatu zwracanego przez serwis przy przekroczeniu limitu żądań.
 _RATE_LIMIT_MARKER = "Przekroczono limit"
+
+
+def _is_rate_limited(status_code: int, payload: Any, text: str) -> bool:
+    """Rozpoznaje odpowiedź o przekroczeniu limitu żądań bez fałszywych alarmów w treści umów."""
+    if status_code == 429:
+        return True
+    if status_code == 200:
+        if isinstance(payload, dict) and "content" not in payload and "idUmowy" not in payload:
+            err_text = f"{payload.get('error') or ''} {payload.get('message') or ''}"
+            return _RATE_LIMIT_MARKER in err_text
+        return False
+    return _RATE_LIMIT_MARKER in text
 
 
 def _header_safe(value: str) -> str:
@@ -64,13 +82,15 @@ class CRU:
         max_retries: maksymalna liczba ponowień żądania przy błędach
             przejściowych (limit żądań, timeout, błąd 5xx).
         backoff_factor: mnożnik wykładniczego opóźnienia między ponowieniami
-            (opóźnienie = ``backoff_factor * 2 ** (próba - 1)`` sekund).
+            (opóźnienie bazowe = ``backoff_factor * 2 ** próba`` sekund + losowy jitter).
+        max_retry_after: maksymalny czas oczekiwania z nagłówka ``Retry-After`` w sekundach.
         min_request_interval: minimalny odstęp między kolejnymi żądaniami
             w sekundach (uprzejme ograniczanie częstotliwości, zgodnie
             z warunkami korzystania serwisu).
         user_agent: własny nagłówek ``User-Agent`` (zalecane podanie kontaktu).
         session: własna sesja ``requests.Session`` (np. do testów lub
-            współdzielenia puli połączeń).
+            współdzielenia puli połączeń). Przekazana sesja nie jest modyfikowana
+            ani zamykana przez :meth:`close`.
     """
 
     DEFAULT_BASE_URL = "https://rejestrumow.gov.pl/api-dp/v1"
@@ -82,6 +102,7 @@ class CRU:
         timeout: float = 30.0,
         max_retries: int = 5,
         backoff_factor: float = 1.0,
+        max_retry_after: float = 60.0,
         min_request_interval: float = 0.5,
         user_agent: Optional[str] = None,
         session: Optional[requests.Session] = None,
@@ -89,18 +110,21 @@ class CRU:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.max_retries = max(0, int(max_retries))
-        self.backoff_factor = backoff_factor
+        self.backoff_factor = max(0.0, float(backoff_factor))
+        self.max_retry_after = max(0.0, float(max_retry_after))
         self.min_request_interval = max(0.0, float(min_request_interval))
+        self._owns_session = session is None
         self._session = session if session is not None else requests.Session()
-        self._session.headers.update(
-            {
-                "Accept": "application/json",
-                "User-Agent": _header_safe(
-                    user_agent or f"cru-client/{__version__} (Python requests; publiczne API CRU)"
-                ),
-            }
-        )
-        self._lock = threading.Lock()
+        self._headers = {
+            "Accept": "application/json",
+            "User-Agent": _header_safe(
+                user_agent or f"cru-client/{__version__} (Python requests; publiczne API CRU)"
+            ),
+        }
+        if self._owns_session:
+            self._session.headers.update(self._headers)
+        self._throttle_lock = threading.Lock()
+        self._pagination_lock = threading.Lock()
         self._last_request_at = 0.0
         # stan paginacji dla search_next_page(): {"body", "limit", "next_offset"}
         self._pagination_state: Optional[Dict[str, Any]] = None
@@ -135,8 +159,8 @@ class CRU:
         body = self._prepare_body(kryteria)
         limit = max(1, min(int(limit), MAX_PAGE_SIZE))
         offset = max(0, int(offset))
-        contracts = self._search_page(body, limit, offset)
-        with self._lock:
+        contracts, _ = self._search_page_with_total(body, limit, offset)
+        with self._pagination_lock:
             self._pagination_state = {
                 "body": body,
                 "limit": limit,
@@ -154,24 +178,26 @@ class CRU:
         Rzuca:
             CRUError: gdy nie wykonano jeszcze żadnego ``search()``.
         """
-        with self._lock:
+        with self._pagination_lock:
             state = self._pagination_state
         if state is None:
             raise CRUError(
                 "Nie wykonano jeszcze żadnego wyszukiwania — najpierw wywołaj cru.search(kryteria)."
             )
-        contracts = self._search_page(state["body"], state["limit"], state["next_offset"])
-        with self._lock:
+        contracts, _ = self._search_page_with_total(state["body"], state["limit"], state["next_offset"])
+        with self._pagination_lock:
             self._pagination_state = {**state, "next_offset": state["next_offset"] + len(contracts)}
         return contracts
 
     def reset_pagination(self) -> None:
         """Czyści zapamiętany stan paginacji (``search_next_page`` znów zgłosi błąd)."""
-        with self._lock:
+        with self._pagination_lock:
             self._pagination_state = None
 
-    def _search_page(self, body: Dict[str, Any], limit: int, offset: int) -> List[Contract]:
-        """Wewnętrzne: jedna strona wyszukiwania bez ruszania stanu paginacji."""
+    def _search_page_with_total(
+        self, body: Dict[str, Any], limit: int, offset: int
+    ) -> Tuple[List[Contract], Optional[int]]:
+        """Wewnętrzne: jedna strona wyszukiwania oraz ``totalMatchingElements``."""
         data = self._request(
             "POST",
             "/agreements/search",
@@ -179,7 +205,14 @@ class CRU:
             json_body=body,
         )
         content = data.get("content") or []
-        return [Contract(self, summary=item) for item in content]
+        raw_total = data.get("totalMatchingElements")
+        total = int(raw_total) if raw_total is not None else None
+        return [Contract(self, summary=item) for item in content], total
+
+    def _search_page(self, body: Dict[str, Any], limit: int, offset: int) -> List[Contract]:
+        """Wewnętrzne: jedna strona wyszukiwania bez ruszania stanu paginacji."""
+        contracts, _ = self._search_page_with_total(body, limit, offset)
+        return contracts
 
     def search_iter(
         self,
@@ -199,11 +232,28 @@ class CRU:
         body = self._prepare_body(kryteria)
         offset = 0
         yielded = 0
+        warned_limit = False
         while True:
             if max_results is not None and yielded >= max_results:
                 return
-            page = self._search_page(body, page_size, offset)
+            if offset >= MAX_SEARCH_OFFSET:
+                if not warned_limit:
+                    warnings.warn(
+                        f"Osiągnięto limit wyszukiwarki serwisu ({MAX_SEARCH_OFFSET} rekordów). "
+                        "Wyniki mogą być niepełne — zawęź kryteria (np. podziel zakres dat).",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                return
+            page, total = self._search_page_with_total(body, page_size, offset)
             if not page:
+                if total is not None and total > offset and offset >= MAX_SEARCH_OFFSET and not warned_limit:
+                    warnings.warn(
+                        f"Osiągnięto limit wyszukiwarki serwisu ({MAX_SEARCH_OFFSET} z {total} rekordów). "
+                        "Wyniki są niepełne — zawęź kryteria (np. podziel zakres dat).",
+                        UserWarning,
+                        stacklevel=2,
+                    )
                 return
             for contract in page:
                 if max_results is not None and yielded >= max_results:
@@ -211,6 +261,17 @@ class CRU:
                 yield contract
                 yielded += 1
             offset += len(page)
+            if total is not None and offset >= total:
+                return
+            if total is not None and total > MAX_SEARCH_OFFSET and offset >= MAX_SEARCH_OFFSET and not warned_limit:
+                warned_limit = True
+                warnings.warn(
+                    f"Osiągnięto limit wyszukiwarki serwisu ({MAX_SEARCH_OFFSET} z {total} rekordów). "
+                    "Wyniki są niepełne — zawęź kryteria (np. podziel zakres dat).",
+                    UserWarning,
+                    stacklevel=2,
+                )
+                return
 
     def count(self, kryteria: Union[CRUSearch, Dict[str, Any]]) -> int:
         """Zwraca łączną liczbę umów spełniających kryteria (``totalMatchingElements``)."""
@@ -233,7 +294,8 @@ class CRU:
 
     def _fetch_agreement(self, id_umowy: str) -> Dict[str, Any]:
         """Pobiera pełne szczegóły jednej umowy: GET /agreement/{idUmowy}."""
-        return self._request("GET", f"/agreement/{id_umowy}")
+        encoded_id = urllib.parse.quote(str(id_umowy), safe="")
+        return self._request("GET", f"/agreement/{encoded_id}")
 
     @staticmethod
     def _prepare_body(kryteria: Union[CRUSearch, Dict[str, Any]]) -> Dict[str, Any]:
@@ -252,7 +314,7 @@ class CRU:
         """Wymusza minimalny odstęp między żądaniami (rate limiting po stronie klienta)."""
         if self.min_request_interval <= 0:
             return
-        with self._lock:
+        with self._throttle_lock:
             wait = self.min_request_interval - (time.monotonic() - self._last_request_at)
             if wait > 0:
                 time.sleep(wait)
@@ -269,13 +331,18 @@ class CRU:
         """Wykonuje żądanie HTTP z throttle'm i ponowieniami przy błędach przejściowych."""
         url = f"{self.base_url}{path}"
         last_error: Optional[Exception] = None
+        req_kwargs: Dict[str, Any] = {
+            "params": params,
+            "json": json_body,
+            "timeout": self.timeout,
+        }
+        if not self._owns_session:
+            req_kwargs["headers"] = self._headers
 
         for attempt in range(self.max_retries + 1):
             self._throttle()
             try:
-                response = self._session.request(
-                    method, url, params=params, json=json_body, timeout=self.timeout
-                )
+                response = self._session.request(method, url, **req_kwargs)
             except requests.Timeout as exc:
                 last_error = CRUTimeout(f"Przekroczono limit czasu żądania {method} {path}: {exc}")
                 retryable = True
@@ -284,12 +351,12 @@ class CRU:
                 retryable = True
             except requests.RequestException as exc:
                 last_error = CRUConnectionError(f"Błąd żądania {method} {path}: {exc}")
-                retryable = True
+                retryable = False
             else:
                 text = response.text or ""
-                if response.status_code == 200 and _RATE_LIMIT_MARKER not in text:
+                if response.status_code == 200:
                     try:
-                        return response.json()
+                        parsed = response.json()
                     except ValueError as exc:
                         raise CRUHTTPError(
                             f"Niepoprawna odpowiedź JSON z {path}: {exc}",
@@ -297,15 +364,26 @@ class CRU:
                             path=path,
                             raw=text,
                         ) from exc
+                    if not isinstance(parsed, dict):
+                        raise CRUHTTPError(
+                            f"Nieoczekiwany format odpowiedzi JSON z {path}: oczekiwano obiektu, otrzymano {type(parsed).__name__}",
+                            status_code=response.status_code,
+                            path=path,
+                            raw=text,
+                        )
+                    if not _is_rate_limited(response.status_code, parsed, text):
+                        return parsed
+                    payload = parsed
+                else:
+                    try:
+                        raw_payload = response.json()
+                    except ValueError:
+                        raw_payload = {}
+                    payload = raw_payload if isinstance(raw_payload, dict) else {}
 
-                # Błąd zwrócony w ciele JSON (serwis zwraca też HTTP 200/500 z polem "error")
-                try:
-                    payload = response.json()
-                except ValueError:
-                    payload = {}
                 message = str(payload.get("message") or payload.get("error") or text[:500])
 
-                if response.status_code == 429 or _RATE_LIMIT_MARKER in text:
+                if _is_rate_limited(response.status_code, payload, text):
                     last_error = CRURateLimitError(
                         message, status_code=response.status_code, path=path, raw=text
                     )
@@ -313,7 +391,8 @@ class CRU:
                     retry_after = response.headers.get("Retry-After")
                     if retry_after and attempt < self.max_retries:
                         try:
-                            time.sleep(max(0.0, float(retry_after)))
+                            wait_sec = min(max(0.0, float(retry_after)), self.max_retry_after)
+                            time.sleep(wait_sec)
                             continue
                         except ValueError:
                             pass
@@ -328,7 +407,9 @@ class CRU:
             if not retryable or attempt >= self.max_retries:
                 assert last_error is not None
                 raise last_error
-            time.sleep(self.backoff_factor * (2 ** attempt))
+            base_delay = self.backoff_factor * (2 ** attempt)
+            jitter = random.uniform(0.0, 0.25 * base_delay) if base_delay > 0 else 0.0
+            time.sleep(base_delay + jitter)
 
         assert last_error is not None  # pragma: no cover
         raise last_error  # pragma: no cover
@@ -336,8 +417,9 @@ class CRU:
     # ------------------------------------------------------------------
 
     def close(self) -> None:
-        """Zamyka sesję HTTP."""
-        self._session.close()
+        """Zamyka sesję HTTP (tylko jeśli została utworzona przez klienta)."""
+        if self._owns_session:
+            self._session.close()
 
     def __enter__(self) -> "CRU":
         return self

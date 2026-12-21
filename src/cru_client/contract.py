@@ -10,7 +10,7 @@ z serwera dopiero po wywołaniu metody :meth:`Contract.get` (leniwe
 from __future__ import annotations
 
 import datetime as _dt
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from .models import Party, parties_from_list
@@ -20,22 +20,26 @@ if TYPE_CHECKING:  # pragma: no cover
 
 
 def _parse_date(value: Any) -> Optional[_dt.date]:
-    """Parsuje datę w formacie ``DD.MM.YYYY`` zwracanym przez serwis."""
+    """Parsuje datę w formacie ``DD.MM.YYYY`` lub ``YYYY-MM-DD`` zwracanym przez serwis."""
     if not value or not isinstance(value, str):
         return None
-    try:
-        return _dt.datetime.strptime(value.strip(), "%d.%m.%Y").date()
-    except ValueError:
-        return None
+    text = value.strip()
+    for fmt in ("%d.%m.%Y", "%Y-%m-%d"):
+        try:
+            return _dt.datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    return None
 
 
 def _parse_decimal(value: Any) -> Optional[Decimal]:
-    if value is None:
+    if value is None or isinstance(value, bool):
         return None
     try:
-        return Decimal(str(value))
-    except Exception:
+        dec = Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
         return None
+    return dec if dec.is_finite() else None
 
 
 class Contract:
@@ -100,16 +104,19 @@ class Contract:
         return self._loaded
 
     @property
+    def jednostki(self) -> List[Party]:
+        """Wszystkie jednostki JSFP (zamawiający) będące stronami umowy. Po :meth:`get`."""
+        return [p for p in self.strony_umowy if (p.rodzaj or "").upper() == "JSFP"]
+
+    @property
     def jednostka(self) -> Optional[Party]:
         """Jednostka JSFP (zamawiający) jako strona umowy — dostępne po :meth:`get`.
 
         Przed ``get()`` zwraca ``None`` (streszczenie z wyszukiwania nie
         zawiera danych stron umowy — stąd leniwe ``get()``).
         """
-        for party in self.strony_umowy:
-            if (party.rodzaj or "").upper() == "JSFP":
-                return party
-        return None
+        jednostki = self.jednostki
+        return jednostki[0] if jednostki else None
 
     @property
     def kontrahenci(self) -> List[Party]:
@@ -152,10 +159,10 @@ class Contract:
     def _populate(self, data: Dict[str, Any]) -> None:
         """Wypełnia pola obiektu na podstawie pełnej odpowiedzi API."""
         self._raw = data
-        self.id_umowy = data.get("idUmowy", self.id_umowy)
+        self.id_umowy = data.get("idUmowy") or self.id_umowy
 
         podstawowe = data.get("podstawoweDane") or {}
-        self.status_umowy = podstawowe.get("statusUmowy", self.status_umowy)
+        self.status_umowy = podstawowe.get("statusUmowy") or self.status_umowy
         self.numer_umowy = podstawowe.get("numerUmowy")
         self.brak_numeru_umowy = podstawowe.get("brakNumeruUmowy")
         self.data_zawarcia_umowy = _parse_date(podstawowe.get("dataZawarciaUmowy")) or self.data_zawarcia_umowy
@@ -166,7 +173,7 @@ class Contract:
         self.okres_obowiazywania = okres.get("okres")
 
         szczegoly = data.get("szczegolyUmowy") or {}
-        self.przedmiot_umowy = szczegoly.get("przedmiotUmowy", self.przedmiot_umowy)
+        self.przedmiot_umowy = szczegoly.get("przedmiotUmowy") or self.przedmiot_umowy
         self.niejawnosc_przedmiotu = szczegoly.get("niejawnoscPrzedmiotu")
         self.wartosc_przedmiotu = _parse_decimal(szczegoly.get("wartoscPrzedmiotu"))
         if self.wartosc_przedmiotu is not None:
@@ -175,6 +182,11 @@ class Contract:
         self.opis_wartosci_przedmiotu = szczegoly.get("opisWartosciPrzedmiotu")
 
         self.strony_umowy = parties_from_list(data.get("stronyUmowy"))
+        if self.jednostka is not None:
+            if not self.nazwa:
+                self.nazwa = self.jednostka.nazwa
+            if not self.regon:
+                self.regon = self.jednostka.regon
         self.finansowana_ze_srodkow_publicznych = data.get("finansowanaZeSrodkow")
         self.zmiany_umowy = data.get("zmianyUmowy") or []
         self.data_publikacji = _parse_date(data.get("dataPublikacji"))
@@ -214,6 +226,18 @@ class Contract:
             "przedmiotUmowy": self.przedmiot_umowy,
             "statusUmowy": self.status_umowy,
         }
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Contract):
+            return NotImplemented
+        if self.id_umowy is None or other.id_umowy is None:
+            return self is other
+        return self.id_umowy == other.id_umowy
+
+    def __hash__(self) -> int:
+        if self.id_umowy is None:
+            return id(self)
+        return hash(self.id_umowy)
 
     def __repr__(self) -> str:
         stan = "loaded" if self._loaded else "summary"

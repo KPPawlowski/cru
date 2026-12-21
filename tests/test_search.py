@@ -134,6 +134,48 @@ class TestCRUSearchBuilder(unittest.TestCase):
     def test_empty_search_keeps_menuGlowne(self):
         self.assertEqual(CRUSearch().to_dict(), {"menuGlowne": {}})
 
+    def test_helpers_ignore_none_and_blank(self):
+        s = (
+            CRUSearch()
+            .with_regon(None)
+            .with_nip(None)
+            .with_nazwa("   ")
+            .with_przedmiot_umowy(None)
+            .with_wartosc_od(None)
+            .with_data_zawarcia_od(None)
+            .with_jsfp_regon(None)
+            .with_wykonawca_nip(None)
+            .with_wykonawca_imie_nazwisko(None, "Kowalski")
+            .with_numer_umowy("")
+        )
+        self.assertEqual(
+            s.to_dict(),
+            {"menuGlowne": {}, "inneStronyUmowy": {"nazwisko": "Kowalski"}},
+        )
+
+    def test_nip_and_regon_strip_hyphens_and_spaces(self):
+        s = CRUSearch().with_nip("724-000-32-43").with_jsfp_regon("000 001 287")
+        self.assertEqual(s.filters["nip"], "7240003243")
+        self.assertEqual(s.to_dict()["jsfp"]["regon"], "000001287")
+
+    def test_non_finite_numbers_rejected(self):
+        for bad in ("Infinity", "-Infinity", "NaN", float("inf"), float("nan"), Decimal("NaN")):
+            with self.assertRaises(ValueError):
+                CRUSearch().with_wartosc_od(bad)
+
+    def test_nbsp_in_number_accepted(self):
+        s = CRUSearch().with_wartosc_od("1\xa0000,50")
+        self.assertEqual(s.filters["wartoscOd"], 1000.5)
+
+    def test_generic_with_normalizes_date_and_decimal(self):
+        s = (
+            CRUSearch()
+            .with_("dataZawarciaOd", dt.date(2026, 7, 1))
+            .with_("wartoscOd", Decimal("123.45"))
+        )
+        self.assertEqual(s.filters["dataZawarciaOd"], "2026-07-01")
+        self.assertEqual(s.filters["wartoscOd"], 123.45)
+
 
 if __name__ == "__main__":
     unittest.main()

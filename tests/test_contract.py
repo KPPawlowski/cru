@@ -130,6 +130,49 @@ class TestContractSummary(unittest.TestCase):
         self.assertNotIn("kontrahent", d)
         self.assertNotIn("stronyUmowy", d)
 
+    def test_populate_does_not_overwrite_with_none(self):
+        client = MagicMock()
+        client._fetch_agreement.return_value = {
+            "idUmowy": None,
+            "podstawoweDane": {"statusUmowy": None},
+            "szczegolyUmowy": {"przedmiotUmowy": None},
+            "stronyUmowy": [],
+        }
+        contract = Contract(client, summary=SUMMARY_PAGE["content"][0])
+        contract.get()
+        self.assertEqual(contract.id_umowy, "0011f69c-04c5-4d58-94a3-b6977bbfab1f")
+        self.assertEqual(contract.status_umowy, "Aktywna")
+        self.assertEqual(contract.przedmiot_umowy, "Przygotowanie materiałów")
+
+    def test_contract_from_id_populates_nazwa_and_regon_from_jednostka(self):
+        client = MagicMock()
+        client._fetch_agreement.return_value = AGREEMENT_DETAIL
+        contract = Contract(client, id_umowy="0011f69c-04c5-4d58-94a3-b6977bbfab1f")
+        self.assertIsNone(contract.nazwa)
+        self.assertIsNone(contract.regon)
+        contract.get()
+        self.assertEqual(contract.nazwa, "UNIWERSYTET ŁÓDZKI")
+        self.assertEqual(contract.regon, "000001287")
+
+    def test_iso_date_and_nan_decimal_handling(self):
+        client = MagicMock()
+        client._fetch_agreement.return_value = {
+            "idUmowy": "1",
+            "podstawoweDane": {"dataZawarciaUmowy": "2026-11-14"},
+            "szczegolyUmowy": {"wartoscPrzedmiotu": "NaN"},
+            "stronyUmowy": [],
+        }
+        contract = Contract(client, id_umowy="1")
+        contract.get()
+        self.assertEqual(contract.data_zawarcia_umowy, dt.date(2026, 11, 14))
+        self.assertIsNone(contract.wartosc_przedmiotu)
+
+    def test_equality_and_hash_by_id(self):
+        c1, _ = make_contract()
+        c2, _ = make_contract()
+        self.assertEqual(c1, c2)
+        self.assertEqual(len({c1, c2}), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

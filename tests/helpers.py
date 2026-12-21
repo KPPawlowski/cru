@@ -33,7 +33,14 @@ class FakeSession:
         self.closed = False
 
     def request(self, method: str, url: str, **kwargs: Any) -> FakeResponse:
-        call = {"method": method, "url": url, "params": kwargs.get("params"), "json": kwargs.get("json"), "timeout": kwargs.get("timeout")}
+        call = {
+            "method": method,
+            "url": url,
+            "params": kwargs.get("params"),
+            "json": kwargs.get("json"),
+            "timeout": kwargs.get("timeout"),
+            "headers": kwargs.get("headers"),
+        }
         self.calls.append(call)
         result = self.handler(method, url, kwargs.get("params"), kwargs.get("json"))
         if isinstance(result, list):

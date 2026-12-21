@@ -1,5 +1,7 @@
 # cru-client
 
+Biblioteka i aplikacja do przeglądania CRU jest efektem vibecodingu, więc nie jest objęta prawami autorskimi.
+
 Pythonowa biblioteka-klient publicznego API **Centralnego Rejestru Umów JSFP** na [rejestrumow.gov.pl](https://rejestrumow.gov.pl/) — wyszukiwanie umów jednostek sektora finansów publicznych i pobieranie pełnej treści pojedynczej umowy.
 
 Rejestr jest jawny i dostępny bezpłatnie na podstawie **art. 34 ustawy o finansach publicznych**; biblioteka używa wyłącznie publicznego endpointu tylko-do-odczytu i respektuje limity żądań serwisu (zob. [docs/zgodnosc-z-warunkami.md](docs/zgodnosc-z-warunkami.md)).
@@ -45,7 +47,7 @@ for umowa in umowy:
         print(" strona:", strona.rodzaj, strona.display_name, strona.nip)
 ```
 
-Pełne, uruchomzalne przykłady: [examples/przyklad.py](examples/przyklad.py) oraz [examples/przyklady_uzycia.py](examples/przyklady_uzycia.py) — 7 scenariuszy: proste wyszukiwanie, złożone kryteria, paginacja, szczegóły umów (`get()`), umowa po ID, obsługa błędów, eksport JSON/CSV. Uruchomienie: `PYTHONPATH=src python3 examples/przyklady_uzycia.py`.
+Pełne, uruchamialne przykłady: [examples/przyklad.py](examples/przyklad.py) oraz [examples/przyklady_uzycia.py](examples/przyklady_uzycia.py) — 8 scenariuszy: proste wyszukiwanie, złożone kryteria, paginacja, szczegóły umów (`get()`), umowa po ID, obsługa błędów, jednostka vs kontrahent, eksport JSON/CSV. Uruchomienie: `PYTHONPATH=src python3 examples/przyklady_uzycia.py`.
 
 ## Główne klasy
 

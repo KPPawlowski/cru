@@ -36,5 +36,5 @@ Endpoint `/api-dp/v1/...` jest **nieoficjalny i nieudokumentowany** (to wewnętr
 ## 7. Dobre praktyki przy masowym pobieraniu
 
 - używać `search_iter(..., max_results=...)` zamiast ręcznego paginowania i pobierać szczegóły (`get()`) tylko dla wybranych umów;
-- nie równoleglić wielu klientów `CRU` — współdzielić jedną instancję (jest bezpieczna wątkowo przy throttle: `threading.Lock`);
+- nie równoleglić wielu klientów `CRU` — korzystać z jednej instancji (throttle jest synchronizowany przez `threading.Lock`, natomiast stan paginacji `search_next_page()` oraz `requests.Session` nie są przeznaczone do równoległego wywoływania z wielu wątków);
 - w razie długotrwałych błędów (5xx) zwiększyć `backoff_factor` / `min_request_interval`.
